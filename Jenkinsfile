@@ -1,10 +1,18 @@
 pipeline {
     agent any
-
+    
+    
+    // Use tools Name configured in Jenkins
     tools {
-    jdk 'jdk25'
-    maven 'maven3'
+        jdk 'JDK 25'
+        maven 'Maven-3.10'
+    }
+
+    environment {
+    DOCKER_REPO = 'dradityacr/calculator-jenkins'
 }
+
+
     stages {
         stage('SCM Synchronization') {
             steps {
@@ -13,15 +21,12 @@ pipeline {
             }
         }
 
-       stage('Static Verification') {
-    steps {
-        echo '🔍 Checking Maven project layout rules...'
-
-        bat 'powershell -NoProfile -Command "$p=Join-Path (Get-Location) pom.xml; $c=[IO.File]::ReadAllText($p); $c=$c.TrimStart([char]13,[char]10); [IO.File]::WriteAllText($p,$c,[Text.UTF8Encoding]::new($false))"'
-
-        bat 'mvn validate'
-    }
-}
+        stage('Static Verification') {
+            steps {
+                echo '🔍 Checking Maven project layout rules...'
+                bat 'mvn validate'
+            }
+        }
 
         stage('Compilation & Automated Testing') {
             steps {
@@ -35,15 +40,137 @@ pipeline {
                 }
             }
         }
-    }
+  
 
-    post {
-        success {
-            echo '✅ CI Pipeline completed flawlessly! Code stability confirmed.'
+    stage('SonarQube Analysis') {
+            steps {
+                echo 'Starting SonarQube analysis'
+                withSonarQubeEnv('SonarQube-Local') {
+                    bat 'mvn sonar:sonar'
+                }
+            }
         }
-        failure {
-            echo '❌ CI Pipeline broken. Check console logs for build failures or breaking test regressions.'
+
+    stage('Docker Image Build') {
+    steps {
+        echo 'Building Docker Image...'
+        bat 'docker build -t %DOCKER_REPO%:%BUILD_NUMBER% .'
+    }
+}
+ 
+stage('Docker Image Tag') {
+    steps {
+        echo 'Tagging Docker Image...'
+        bat 'docker tag %DOCKER_REPO%:%BUILD_NUMBER% %DOCKER_REPO%:latest'
+    }
+}
+ 
+
+
+
+stage('Docker Hub Credential Verification') {
+
+    steps {
+
+        withCredentials([
+            usernamePassword(
+                credentialsId: 'dockerhub-credentials',
+                usernameVariable: 'DOCKER_USERNAME',
+                passwordVariable: 'DOCKER_PASSWORD'
+            )
+        ]) {
+
+            bat '''
+                @echo off
+
+                echo Checking Jenkins credentials...
+
+                echo Docker Username: %DOCKER_USERNAME%
+
+                echo Testing Docker Hub authentication using PowerShell...
+
+                powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:DOCKER_PASSWORD | docker login --username $env:DOCKER_USERNAME --password-stdin; exit $LASTEXITCODE"
+
+                if errorlevel 1 (
+                    echo Jenkins Docker authentication failed!
+                    exit /b 1
+                )
+
+                echo Jenkins Docker authentication successful!
+
+                docker logout
+
+                exit /b 0
+            '''
         }
     }
 }
 
+        
+
+stage('Push to Docker Hub') {
+
+    steps {
+
+        withCredentials([
+            usernamePassword(
+                credentialsId: 'dockerhub-credentials',
+                usernameVariable: 'DOCKER_USERNAME',
+                passwordVariable: 'DOCKER_PASSWORD'
+            )
+        ]) {
+
+            bat '''
+                @echo off
+
+                echo Logging in to Docker Hub...
+
+                powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$env:DOCKER_PASSWORD | docker login --username $env:DOCKER_USERNAME --password-stdin; exit $LASTEXITCODE"
+
+                if errorlevel 1 exit /b 1
+
+                echo.
+                echo Pushing build-number image...
+
+                docker push %DOCKER_REPO%:%BUILD_NUMBER%
+
+                if errorlevel 1 (
+                    echo Build-number image push failed!
+                    docker logout
+                    exit /b 1
+                )
+
+                echo.
+                echo Pushing latest image...
+
+                docker push %DOCKER_REPO%:latest
+
+                if errorlevel 1 (
+                    echo Latest image push failed!
+                    docker logout
+                    exit /b 1
+                )
+
+                echo.
+                echo Both images pushed successfully!
+
+                docker logout
+
+                exit /b 0
+            '''
+        }
+    }
+}
+
+    }
+
+    post {
+        success {
+            echo 'Build and SonarQube analysis completed!'
+        }
+        failure {
+            echo 'Pipeline failed. Check Console Output.'
+        }
+    }
+
+}
