@@ -4,10 +4,9 @@ pipeline {
     
     // Use tools Name configured in Jenkins
    tools {
-    jdk 'jdk25'
+    jdk 'JDK 25'
     maven 'maven3'
 }
-
     environment {
     DOCKER_REPO = 'harshi0620/simple-calculator'
 }
